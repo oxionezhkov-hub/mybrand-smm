@@ -283,3 +283,22 @@ X-Grok-Question: lunch
 ```bash
 node --import ./grok/test-register.mjs --test grok/bridge.test.mjs
 ```
+
+### Карточки поиска работы Hirify
+
+Утренний поиск записывает карточку в KV через авторизованный API Cloudflare. Ключ
+`hirify:outbox:<id>`, где `id` состоит из строчных латинских букв, цифр и дефисов
+(до 24 символов). Значение — JSON с `title`, `text`, ссылкой `link` на вакансию
+Hirify и необязательными `stage` и `pdf: { filename, base64 }`. Для вложения текст
+с заголовком должен умещаться в 1024 символа. Для исходящих карточек установите срок
+хранения до семи дней. Повторная запись с тем же ID не отправляет доставленную
+карточку ещё раз.
+
+Воркер читает очередь каждые пять минут и отправляет карточку владельцу бота.
+Ответы на кнопки сохраняются в `hirify:status:<id>` вместе с полями `delivery`,
+`stage`, `delivered_at` и `updated_at`. Карточки и отметки доступны через
+авторизованный API Cloudflare. Итоговый статус хранится 90 дней.
+
+```bash
+node --import ./grok/test-register.mjs --test grok/bridge.test.mjs hirify/telegram.test.mjs
+```
