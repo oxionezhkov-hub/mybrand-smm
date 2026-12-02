@@ -32,7 +32,6 @@ const OLD_AFTER_MS = 7 * 24 * 3600e3;
 const TRACK_DAYS = 60;
 const COMMENTS_PER_TICK = 4;
 const SHORTS_MAX_SEC = 180;
-const REPORT_HOUR_MSK = 21;
 
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const norm = s => String(s || '').replace(/\s+/g, ' ').trim();
@@ -52,7 +51,7 @@ function codewordRe(env) {
   return new RegExp(`(^|[^\\p{L}\\p{N}])${w}([^\\p{L}\\p{N}]|$)`, 'iu');
 }
 async function loadState(env) {
-  return { list_at: 0, analytics_at: 0, report_date: '', error_notified: false, ...((await env.KV.get(STATE_KEY, 'json')) || {}) };
+  return { list_at: 0, analytics_at: 0, error_notified: false, ...((await env.KV.get(STATE_KEY, 'json')) || {}) };
 }
 async function loadMetrics(env) {
   return { channel: {}, videos: {}, daily: {}, ...((await env.KV.get(METRICS_KEY, 'json')) || {}) };
@@ -216,14 +215,6 @@ export async function youtubeTick(env, send, now = Date.now()) {
   }
   if (changed) await env.KV.put(METRICS_KEY, JSON.stringify(m));
 
-  const today = mskDate(now);
-  const hourMsk = new Date(now + 3 * 3600e3).getUTCHours();
-  if (hourMsk === REPORT_HOUR_MSK && state.report_date !== today && m.channel.at) {
-    state.report_date = today;
-    await env.KV.put(STATE_KEY, JSON.stringify(state));
-    await send(env, youtubeReportText(env, m, now), { disable_web_page_preview: true });
-    log.push('отчёт отправлен');
-  }
   await env.KV.put(STATE_KEY, JSON.stringify(state));
   return { log };
 }
@@ -231,6 +222,11 @@ export async function youtubeTick(env, send, now = Date.now()) {
 function summarize(list) {
   const s = k => list.reduce((a, x) => a + (x[k] || 0), 0);
   return { n: list.length, views: s('views'), likes: s('likes'), comments: s('comments'), shares: s('shares'), subs: s('subs_gained'), codewords: s('codewords') };
+}
+
+export async function youtubeDailyReport(env, now) {
+  const m = await loadMetrics(env);
+  return m.channel.at ? youtubeReportText(env, m, now) : '';
 }
 
 export function youtubeReportText(env, m, now = Date.now()) {
@@ -288,7 +284,7 @@ export async function youtubeAcceptToken(env, send, request) {
   const state = await loadState(env);
   Object.assign(state, { list_at: 0, analytics_at: 0, error_notified: false });
   await env.KV.put(STATE_KEY, JSON.stringify(state));
-  await send(env, `🔑 <b>YouTube подключён</b> к воркеру: ${esc(ch.snippet?.title || ch.id)}. Статистику собираю сам, сводка — каждый день в ${REPORT_HOUR_MSK}:00.`);
+  await send(env, `🔑 <b>YouTube подключён</b> к воркеру: ${esc(ch.snippet?.title || ch.id)}. Статистику собираю сам, общая сводка — каждый день в 21:00 МСК.`);
   return { status: 200, body: { ok: true, channel: ch.snippet?.title } };
 }
 

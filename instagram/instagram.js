@@ -30,7 +30,6 @@ const OLD_EVERY_MS = 24 * 3600e3;         // старше — раз в сутк
 const OLD_AFTER_MS = 7 * 24 * 3600e3;
 const TRACK_DAYS = 60;                    // публикации старше 60 дней не обновляем
 const MEDIA_PER_TICK = 4;                 // по 2 запроса на публикацию: держим мало подзапросов
-const REPORT_HOUR_MSK = 21;
 
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const norm = s => String(s || '').replace(/\s+/g, ' ').trim();
@@ -42,7 +41,7 @@ async function getToken(env) {
   return (await env.KV.get(TOKEN_KEY)) || env.INSTAGRAM_TOKEN || '';
 }
 async function loadState(env) {
-  return { token_refreshed_at: 0, report_date: '', list_at: 0, error_notified: false, ...((await env.KV.get(STATE_KEY, 'json')) || {}) };
+  return { token_refreshed_at: 0, list_at: 0, error_notified: false, ...((await env.KV.get(STATE_KEY, 'json')) || {}) };
 }
 async function loadMetrics(env) {
   return { media: {}, profile: {}, daily: {}, ...((await env.KV.get(METRICS_KEY, 'json')) || {}) };
@@ -189,14 +188,6 @@ export async function instagramTick(env, send, now = Date.now()) {
   if (changed) await env.KV.put(METRICS_KEY, JSON.stringify(m));
   await maybeRefreshToken(env, state, conn, now, send);
 
-  const today = mskDate(now);
-  const hourMsk = new Date(now + 3 * 3600e3).getUTCHours();
-  if (hourMsk === REPORT_HOUR_MSK && state.report_date !== today && m.profile.at) {
-    state.report_date = today;
-    await env.KV.put(STATE_KEY, JSON.stringify(state));
-    await send(env, instagramReportText(env, m, state, now), { disable_web_page_preview: true });
-    log.push('отчёт отправлен');
-  }
   await env.KV.put(STATE_KEY, JSON.stringify(state));
   return { log };
 }
@@ -204,6 +195,11 @@ export async function instagramTick(env, send, now = Date.now()) {
 function summarize(list) {
   const s = k => list.reduce((a, x) => a + (x[k] || 0), 0);
   return { n: list.length, views: s('views'), reach: s('reach'), likes: s('likes'), comments: s('comments'), shares: s('shares'), saved: s('saved'), codewords: s('codewords') };
+}
+
+export async function instagramDailyReport(env, now) {
+  const m = await loadMetrics(env);
+  return m.profile.at ? instagramReportText(env, m, await loadState(env), now) : '';
 }
 
 export function instagramReportText(env, m, state, now = Date.now()) {
@@ -308,7 +304,7 @@ export async function instagramAcceptToken(env, send, request) {
   await env.KV.put(METRICS_KEY, JSON.stringify(m));
   state.error_notified = false;
   await env.KV.put(STATE_KEY, JSON.stringify(state));
-  await send(env, `🔑 <b>Instagram подключён</b> к воркеру: @${esc(me.username)}. Статистику собираю сам, сводка — каждый день в ${REPORT_HOUR_MSK}:00.`);
+  await send(env, `🔑 <b>Instagram подключён</b> к воркеру: @${esc(me.username)}. Статистику собираю сам, общая сводка — каждый день в 21:00 МСК.`);
   return { status: 200, body: { ok: true, username: me.username } };
 }
 
