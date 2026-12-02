@@ -92,3 +92,55 @@ test('invalid cards are rejected before reaching Telegram', async () => {
   assert.equal(JSON.parse(data.get(STATUS)).reason, 'invalid_card');
   assert.equal(data.has(OUTBOX), false);
 });
+
+test('external posting links are delivered in the card button and preserved for progress updates', async () => {
+  const links = [
+    'https://hh.ru/vacancy/139902236',
+    'https://spb.hh.ru/vacancy/139902236',
+    'https://career.habr.com/vacancies/1000170559',
+    'https://getmatch.ru/vacancies/37160-chief-marketing-officer-cmo',
+    'https://wellfound.com/jobs/4943298-head-of-growth',
+    'https://job-boards.greenhouse.io/company/jobs/1234567',
+    'https://job-boards.eu.greenhouse.io/company/jobs/1234567',
+    'https://boards.greenhouse.io/company/jobs/1234567',
+    'https://jobs.ashbyhq.com/sauna.ai/56f92234-3ad1-4eaf-8f95-c53fa15af0a0',
+    'https://jobs.lever.co/company/2532fc73-7b38-46f1-ad4d-289543999832/apply',
+    'https://jobs.eu.lever.co/numan/2532fc73-7b38-46f1-ad4d-289543999832',
+    'https://jobs.smartrecruiters.com/AccorHotel/744000162334380-director-marketing-partnerships',
+    'https://apply.workable.com/j/27254F1D50/apply/',
+  ];
+  for (const link of links) {
+    const { data, env, calls, fetcher } = fixture({ ...card, link, pdf: undefined });
+    await deliverHirifyCards(env, fetcher);
+    assert.equal(calls[0]?.method, 'sendMessage', link);
+    const { inline_keyboard: keyboard } = JSON.parse(calls[0].body).reply_markup;
+    assert.equal(keyboard[0][0].url, link);
+    assert.equal(JSON.parse(data.get(STATUS)).link, link);
+  }
+});
+
+test('noncanonical URLs and pages other than individual postings cannot reach Telegram', async () => {
+  const links = [
+    'http://hh.ru/vacancy/139902236',
+    'https://localhost/vacancy/139902236',
+    'https://127.0.0.1/vacancy/139902236',
+    'https://example.com/jobs/4943298-head-of-growth',
+    'https://hh.ru.example.com/vacancy/139902236',
+    'https://example.com@hh.ru/vacancy/139902236',
+    'https://hh.ru:443/vacancy/139902236',
+    'https://hh.ru:8443/vacancy/139902236',
+    'https://hh.ru/search/../vacancy/139902236',
+    'https://hh.ru/vacancy/139902236?redirect=https://example.com',
+    'https://hh.ru/vacancy/139902236#section',
+    'https://hh.ru/vacancy/139902236\n',
+    'https://career.habr.com/vacancies/spec/marketing',
+    'https://job-boards.greenhouse.io/company',
+    'https://jobs.lever.co/company/not-a-posting',
+  ];
+  for (const link of links) {
+    const { data, env, calls, fetcher } = fixture({ ...card, link });
+    await deliverHirifyCards(env, fetcher);
+    assert.equal(calls.length, 0, link);
+    assert.equal(JSON.parse(data.get(STATUS)).reason, 'invalid_card', link);
+  }
+});
