@@ -6,6 +6,7 @@ import { instagramTick, instagramDailyReport, instagramAcceptToken, instagramPub
 import { youtubeTick, youtubeDailyReport, youtubeAcceptToken, youtubePublicStatus, youtubeDebug } from './youtube/youtube.js';
 import { tiktokTick, tiktokDailyReport, tiktokAcceptKeys, tiktokConnect, tiktokCallback, tiktokPublicStatus, tiktokDebug } from './tiktok/tiktok.js';
 import { handleGrokApi, handleGithubWebhook, handleGrokCallback, grokReplyQuestionId, submitGrokReply } from './grok/bridge.js';
+import { deliverHirifyCards, handleHirifyCallback } from './hirify/telegram.js';
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -1726,6 +1727,10 @@ async function matchTaskReport(env, text, activeTasks) {
 
 async function handleCallback(env, query) {
   const data = query.data || '';
+  if (data.startsWith('hj:')) {
+    await handleHirifyCallback(env, query);
+    return;
+  }
   if (data.startsWith('gq:')) {
     await handleGrokCallback(env, query);
     return;
@@ -2183,7 +2188,7 @@ async function handleScheduled(env, cron, scheduledTime = Date.now()) {
     // Kept outside the MAILINGS_PAUSED gate below: pausing the daily task-summary/push
     // mailings shouldn't also stop recordings from reaching Telegram.
     // Independent jobs — one failing mustn't skip the other.
-    const results = await Promise.allSettled([checkPendingZoomTranscripts(env), crmProcessQueue(env), threadsTick(env, send), instagramTick(env, send), youtubeTick(env, send), tiktokTick(env, send)]);
+    const results = await Promise.allSettled([checkPendingZoomTranscripts(env), crmProcessQueue(env), threadsTick(env, send), instagramTick(env, send), youtubeTick(env, send), tiktokTick(env, send), deliverHirifyCards(env)]);
     try { await sendSocialReport(env, scheduledTime); }
     catch (e) { console.error('Social report failed:', e); }
     const failed = results.find(r => r.status === 'rejected');
