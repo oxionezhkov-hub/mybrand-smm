@@ -1,10 +1,10 @@
 // MyLife companion bot — Cloudflare Worker
 // Telegram bot (task summaries, YouTube transcription) + MyLife web app backend + MCP server
 
-import { threadsTick, threadsPublishTick, threadsReportText, threadsStatus, threadsAcceptToken, threadsPublicStatus } from './threads/threads.js';
-import { instagramTick, instagramAcceptToken, instagramPublicStatus, instagramDebug } from './instagram/instagram.js';
-import { youtubeTick, youtubeAcceptToken, youtubePublicStatus, youtubeDebug } from './youtube/youtube.js';
-import { tiktokTick, tiktokAcceptKeys, tiktokConnect, tiktokCallback, tiktokPublicStatus, tiktokDebug } from './tiktok/tiktok.js';
+import { threadsTick, threadsPublishTick, threadsDailyReport, threadsReportText, threadsStatus, threadsAcceptToken, threadsPublicStatus } from './threads/threads.js';
+import { instagramTick, instagramDailyReport, instagramAcceptToken, instagramPublicStatus, instagramDebug } from './instagram/instagram.js';
+import { youtubeTick, youtubeDailyReport, youtubeAcceptToken, youtubePublicStatus, youtubeDebug } from './youtube/youtube.js';
+import { tiktokTick, tiktokDailyReport, tiktokAcceptKeys, tiktokConnect, tiktokCallback, tiktokPublicStatus, tiktokDebug } from './tiktok/tiktok.js';
 import { handleGrokApi, handleGithubWebhook, handleGrokCallback, grokReplyQuestionId, submitGrokReply } from './grok/bridge.js';
 import { deliverHirifyCards, handleHirifyCallback } from './hirify/telegram.js';
 
@@ -2150,6 +2150,31 @@ async function lifeMorningBriefText(env) {
 
 // ── Scheduled jobs ────────────────────────────────────────────────────────────
 
+async function sendSocialReport(env, now) {
+  const moscow = new Date(now + TZ_OFFSET * 3600e3);
+  if (moscow.getUTCHours() !== 21) return;
+  const day = moscow.toISOString().slice(0, 10);
+  const key = 'social:report_date';
+  if (await env.KV.get(key) === day) return;
+
+  const reports = await Promise.all([
+    instagramDailyReport(env, now),
+    youtubeDailyReport(env, now),
+    tiktokDailyReport(env, now),
+  ]);
+  const sections = ['📊 <b>Аналитика соцсетей</b>', ...reports.filter(Boolean)];
+  const fits = text => [...sections, text].join('\n\n')
+    .replace(/<[^>]*>/g, '').replace(/&(?:amp|lt|gt|quot);/g, 'x').length <= 4096;
+  const threads = await threadsDailyReport(env, now, fits);
+  if (threads) sections.push(threads.text);
+  if (sections.length === 1) return;
+
+  const result = await send(env, sections.join('\n\n'), { disable_web_page_preview: true });
+  if (!result?.ok) throw new Error(`Telegram rejected the social report (${result?.error_code ?? 'unknown'})`);
+  await env.KV.put(key, day);
+  await threads?.save();
+}
+
 async function handleScheduled(env, cron, scheduledTime = Date.now()) {
   // Every minute: Threads posts go out at their exact minute (threads/threads.js).
   // Everything else below keeps its old every-5-minutes pace. One cron instead of two,
@@ -2164,6 +2189,8 @@ async function handleScheduled(env, cron, scheduledTime = Date.now()) {
     // mailings shouldn't also stop recordings from reaching Telegram.
     // Independent jobs — one failing mustn't skip the other.
     const results = await Promise.allSettled([checkPendingZoomTranscripts(env), crmProcessQueue(env), threadsTick(env, send), instagramTick(env, send), youtubeTick(env, send), tiktokTick(env, send), deliverHirifyCards(env)]);
+    try { await sendSocialReport(env, scheduledTime); }
+    catch (e) { console.error('Social report failed:', e); }
     const failed = results.find(r => r.status === 'rejected');
     if (failed) throw failed.reason;
     return;

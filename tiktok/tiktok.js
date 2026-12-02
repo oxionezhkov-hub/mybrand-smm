@@ -28,7 +28,6 @@ const METRICS_KEY = 'tiktok:metrics'; // { user: {...}, videos: {id: {...}}, dai
 
 const LIST_EVERY_MS = 60 * 60e3;
 const PAGES = 3;                       // до 60 последних роликов
-const REPORT_HOUR_MSK = 21;
 
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const norm = s => String(s || '').replace(/\s+/g, ' ').trim();
@@ -40,7 +39,7 @@ function redirectUri(url) {
   return `${url.origin}/tiktok/callback/`;
 }
 async function loadState(env) {
-  return { list_at: 0, report_date: '', error_notified: false, ...((await env.KV.get(STATE_KEY, 'json')) || {}) };
+  return { list_at: 0, error_notified: false, ...((await env.KV.get(STATE_KEY, 'json')) || {}) };
 }
 async function loadMetrics(env) {
   return { user: {}, videos: {}, daily: {}, ...((await env.KV.get(METRICS_KEY, 'json')) || {}) };
@@ -156,16 +155,13 @@ export async function tiktokTick(env, send, now = Date.now()) {
     state.refresh_warned = mskDate(now).slice(0, 7);
     await send(env, '⚠️ <b>TikTok:</b> вход истекает меньше чем через 2 недели. Откройте /tiktok/connect и войдите заново.');
   }
-  const today = mskDate(now);
-  const hourMsk = new Date(now + 3 * 3600e3).getUTCHours();
-  if (hourMsk === REPORT_HOUR_MSK && state.report_date !== today && m.user.at) {
-    state.report_date = today;
-    await env.KV.put(STATE_KEY, JSON.stringify(state));
-    await send(env, tiktokReportText(m, now), { disable_web_page_preview: true });
-    log.push('отчёт отправлен');
-  }
   await env.KV.put(STATE_KEY, JSON.stringify(state));
   return { log };
+}
+
+export async function tiktokDailyReport(env, now) {
+  const m = await loadMetrics(env);
+  return m.user.at ? tiktokReportText(m, now) : '';
 }
 
 export function tiktokReportText(m, now = Date.now()) {
@@ -233,7 +229,7 @@ export async function tiktokCallback(env, send, url) {
   Object.assign(st, { list_at: 0, error_notified: false });
   await env.KV.put(STATE_KEY, JSON.stringify(st));
   const missing = SCOPES.split(',').filter(s => !String(auth.scope || '').split(',').includes(s));
-  await send(env, `🔑 <b>TikTok подключён</b> к воркеру. Статистику собираю раз в час, сводка — каждый день в ${REPORT_HOUR_MSK}:00.${missing.length ? `\n⚠️ Не выданы права: ${missing.join(', ')}` : ''}`);
+  await send(env, `🔑 <b>TikTok подключён</b> к воркеру. Статистику собираю раз в час, общая сводка — каждый день в 21:00 МСК.${missing.length ? `\n⚠️ Не выданы права: ${missing.join(', ')}` : ''}`);
   return page('TikTok подключён', `Статистика появится через 5–10 минут на странице <a href="/tiktok/status">/tiktok/status</a>.${missing.length ? `<br>⚠️ Не выданы права: ${esc(missing.join(', '))}` : ''}`);
 }
 

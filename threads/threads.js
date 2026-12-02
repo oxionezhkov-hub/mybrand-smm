@@ -18,7 +18,6 @@ import QUEUE from './queue.json';
 const API = 'https://graph.threads.net/v1.0';
 const MAX_LATE_MS = 3 * 60 * 60 * 1000;      // опоздал больше чем на 3 часа — не публикуем
 const REFRESH_EVERY_MS = 7 * 24 * 60 * 60 * 1000;
-const REPORT_HOUR_MSK = 22;
 const STATE_KEY = 'threads:state';
 const TOKEN_KEY = 'threads:token';
 const USER_KEY = 'threads:user_id';
@@ -45,7 +44,7 @@ const plus = n => (n > 0 ? `+${num(n)}` : n < 0 ? `−${num(-n)}` : '0');
 async function loadState(env) {
   const s = (await env.KV.get(STATE_KEY, 'json')) || {};
   return {
-    posts: {}, report_date: '', token_refreshed_at: 0,
+    posts: {}, token_refreshed_at: 0,
     replied: {}, reply_checked: {}, reply_log: [], needs_owner: [], metrics: {},
     reply_total: 0, replies_since_report: 0, reply_day: { date: '', count: 0 },
     ...s,
@@ -104,14 +103,20 @@ function publishedPosts(state) {
   return out;
 }
 
-async function maybeRefreshToken(env, state, token, now, send) {
+async function maybeRefreshToken(env, state, token, now) {
   if (!state.token_refreshed_at) { state.token_refreshed_at = now; return; }
   if (now - state.token_refreshed_at < REFRESH_EVERY_MS) return;
-  const res = await fetch(`https://graph.threads.net/refresh_access_token?grant_type=th_refresh_token&access_token=${encodeURIComponent(token)}`);
-  const body = await res.json().catch(() => ({}));
+  state.token_refreshed_at = now - REFRESH_EVERY_MS + 24 * 3600e3; // повторим через сутки при сбое
+  let res, body;
+  try {
+    res = await fetch(`https://graph.threads.net/refresh_access_token?grant_type=th_refresh_token&access_token=${encodeURIComponent(token)}`);
+    body = await res.json();
+  } catch {
+    console.warn('Threads token refresh request failed');
+    return;
+  }
   if (!res.ok || !body.access_token) {
-    await send(env, `⚠️ <b>Threads:</b> не удалось продлить токен. ${esc(body?.error?.message || res.status)}`);
-    state.token_refreshed_at = now - REFRESH_EVERY_MS + 24 * 3600e3; // повторим через сутки
+    console.warn('Threads token refresh rejected', { status: res.status, code: body?.error?.code });
     return;
   }
   await env.KV.put(TOKEN_KEY, body.access_token);
@@ -181,19 +186,9 @@ export async function threadsTick(env, send, now = Date.now()) {
   catch (e) { log.push(`автоответы: ошибка ${e.message}`); }
   await saveState(env, state);
 
-  await maybeRefreshToken(env, state, token, now, send);
+  await maybeRefreshToken(env, state, token, now);
   try { await collectMetrics(env, state, token, now); } catch (e) { log.push('метрики: ' + e.message); }
-  const today = mskDate(now);
-  const hourMsk = new Date(now + 3 * 3600e3).getUTCHours();
-  if (hourMsk === REPORT_HOUR_MSK && state.report_date !== today) {
-    state.report_date = today;
-    await saveState(env, state);
-    await send(env, await threadsReportText(env, state, token, now), { disable_web_page_preview: true });
-    await saveState(env, state); // отчёт запомнил итоги для разницы «с прошлого отчёта»
-    log.push('отчёт отправлен');
-  } else {
-    await saveState(env, state);
-  }
+  await saveState(env, state);
   return { log };
 }
 
@@ -424,11 +419,21 @@ async function accountTotals(token, now) {
       t[x.name === 'followers_count' ? 'followers' : x.name] = x.total_value?.value
         ?? (x.values || []).reduce((s, v) => s + (v.value || 0), 0);
     }
-    return t;
+    return Object.keys(t).length ? t : null;
   } catch { return null; }
 }
 
-export async function threadsReportText(env, state, token, now = Date.now()) {
+export async function threadsDailyReport(env, now, fits) {
+  const token = await getToken(env);
+  if (!token) return null;
+  const state = await loadState(env);
+  return {
+    text: await threadsReportText(env, state, token, now, fits),
+    save: () => saveState(env, state),
+  };
+}
+
+export async function threadsReportText(env, state, token, now = Date.now(), fits = () => true) {
   state = state || await loadState(env);
   token = token || await getToken(env);
   if (typeof now === 'string') now = Date.parse(now + 'T19:00:00Z'); // старый вызов с датой
@@ -437,7 +442,9 @@ export async function threadsReportText(env, state, token, now = Date.now()) {
   const metrics = (await env.KV.get(METRICS_KEY, 'json')) || { posts: {}, profile: {} };
   const cached = published.map(p => ({ ...p, m: metrics.posts?.[p.id] || {} }));
   const sum = k => cached.reduce((s, p) => s + (p.m[k] || 0), 0);
-  const totals = (await accountTotals(token, now))
+  const liveTotals = await accountTotals(token, now);
+  const hasMetrics = liveTotals || cached.some(p => p.m.at) || metrics.profile?.followers != null;
+  const totals = liveTotals
     || { views: sum('views'), likes: sum('likes'), replies: sum('replies'), reposts: sum('reposts'), quotes: sum('quotes'),
          followers: metrics.profile?.followers };
   const prev = state.report_prev?.totals;
@@ -453,27 +460,39 @@ export async function threadsReportText(env, state, token, now = Date.now()) {
     '📊 <b>Threads за всё время</b>',
     totals.followers != null ? `👥 Подписчики: ${num(totals.followers)}${d('followers')}` : '',
     `📝 Постов вышло: ${published.length}`,
-    `👁 Просмотры: ${num(totals.views)}${d('views')}`,
-    `❤️ Лайки: ${num(totals.likes)}${d('likes')}`,
-    `💬 Комментарии: ${num(totals.replies)}${d('replies')}`,
-    `🔁 Репосты: ${num(totals.reposts)}${d('reposts')}${totals.quotes ? ` · цитаты: ${num(totals.quotes)}${d('quotes')}` : ''}`,
+    hasMetrics ? `👁 Просмотры: ${num(totals.views)}${d('views')}` : 'Данные пока недоступны.',
+    hasMetrics ? `❤️ Лайки: ${num(totals.likes)}${d('likes')}` : '',
+    hasMetrics ? `💬 Комментарии: ${num(totals.replies)}${d('replies')}` : '',
+    hasMetrics ? `🔁 Репосты: ${num(totals.reposts)}${d('reposts')}${totals.quotes ? ` · цитаты: ${num(totals.quotes)}${d('quotes')}` : ''}` : '',
     `🤖 Автоответов: ${num(state.reply_total)}${state.replies_since_report ? ` (+${state.replies_since_report})` : ''}`,
     prev ? `<i>в скобках — изменение с прошлого отчёта</i>` : '',
     '',
     top.length ? '🔥 <b>Лучшие посты</b>' : '',
     ...top.map((p, i) => `${i + 1}. ${p.permalink ? `<a href="${p.permalink}">${esc(norm(p.text).slice(0, 50))}…</a>` : esc(norm(p.text).slice(0, 50)) + '…'}\n     👁 ${num(p.m.views)} · ❤️ ${num(p.m.likes)} · 💬 ${num(p.m.replies)}`),
+  ];
+  const queue = [
     '',
-    owner.length ? `🙋 <b>Ждут вашего ответа</b> (ИИ не стал отвечать)` : '',
-    ...owner.map(o => `• @${esc(o.username || '?')}: ${esc(o.text)}${o.permalink ? ` — <a href="${o.permalink}">открыть</a>` : ''}`),
-    owner.length ? ' ' : '',
     `В очереди: ${left}${nextPost ? `, следующий ${mskDate(Date.parse(nextPost.scheduled_at)).slice(5).split('-').reverse().join('.')} в ${mskTime(nextPost.scheduled_at)}` : ''}.`,
     left === 0 ? '⚠️ Очередь закончилась — пора готовить новые посты.' : '',
   ];
 
-  state.report_prev = { date: mskDate(now), totals };
+  const render = count => [
+    ...lines,
+    '',
+    owner.length ? '🙋 <b>Ждут вашего ответа</b> (ИИ не стал отвечать)' : '',
+    ...owner.slice(0, count).map(o => `• @${esc(o.username || '?')}: ${esc(o.text)}${o.permalink ? ` — <a href="${esc(o.permalink).replace(/"/g, '&quot;')}">открыть</a>` : ''}`),
+    count < owner.length ? `Ещё комментариев в очереди: ${owner.length - count}.` : '',
+    ...queue,
+  ].filter((l, i, a) => l !== '' || (i > 0 && a[i - 1] !== '')).join('\n').trim();
+  let count = owner.length;
+  let text = render(count);
+  while (count > 0 && !fits(text)) {
+    text = render(--count);
+  }
+  if (hasMetrics) state.report_prev = { date: mskDate(now), totals };
   state.replies_since_report = 0;
-  state.needs_owner = [];
-  return lines.filter((l, i, a) => l !== '' || (i > 0 && a[i - 1] !== '')).join('\n').trim();
+  state.needs_owner = owner.slice(count);
+  return text;
 }
 
 export async function threadsStatus(env) {
@@ -515,7 +534,7 @@ export async function threadsAcceptToken(env, send, request) {
   state.autoreply_error_at = 0;
   state.autoreply_error_notified = false;
   await saveState(env, state);
-  await send(env, `🔑 <b>Threads подключён</b> к воркеру: @${esc(me.username)}. Посты выходят по расписанию, на комментарии отвечаю сам, статистика за всё время — в 22:00.`);
+  await send(env, `🔑 <b>Threads подключён</b> к воркеру: @${esc(me.username)}. Посты выходят по расписанию, на комментарии отвечаю сам. Общая сводка — в 21:00 МСК.`);
   return { status: 200, body: { ok: true, username: me.username } };
 }
 
