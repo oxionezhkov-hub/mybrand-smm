@@ -6,6 +6,25 @@ const RETENTION = 90 * 86400;
 const MAX_ATTEMPTS = 5;
 const MAX_PDF_BASE64 = 2 * 1024 * 1024;
 const ID = /^[a-z0-9][a-z0-9-]{0,23}$/;
+const HH_HOST = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)?hh\.ru$/;
+const SLUGGED_JOB = /^\/jobs\/[0-9]+-[a-z0-9-]+$/;
+const GREENHOUSE_JOB = /^\/[a-z0-9_-]+\/jobs\/[0-9]+\/?$/i;
+const UUID_JOB = '/[a-z0-9][a-z0-9._-]*/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
+const LEVER_JOB = new RegExp(`^${UUID_JOB}(?:/apply)?/?$`, 'i');
+const JOB_PATHS = new Map([
+  ['hirify.me', SLUGGED_JOB],
+  ['wellfound.com', SLUGGED_JOB],
+  ['career.habr.com', /^\/vacancies\/[0-9]+\/?$/],
+  ['getmatch.ru', /^\/vacancies\/[0-9]+-[a-z0-9-]+\/?$/],
+  ['boards.greenhouse.io', GREENHOUSE_JOB],
+  ['job-boards.greenhouse.io', GREENHOUSE_JOB],
+  ['job-boards.eu.greenhouse.io', GREENHOUSE_JOB],
+  ['jobs.ashbyhq.com', new RegExp(`^${UUID_JOB}(?:/application)?/?$`, 'i')],
+  ['jobs.lever.co', LEVER_JOB],
+  ['jobs.eu.lever.co', LEVER_JOB],
+  ['jobs.smartrecruiters.com', /^\/[a-z0-9_-]+\/[0-9]+(?:-[a-z0-9-]+)?\/?$/i],
+  ['apply.workable.com', /^\/(?:[a-z0-9_-]+\/)?j\/[a-z0-9]+(?:\/apply)?\/?$/i],
+]);
 
 const STAGES = {
   s: ['Отправил', 'applied'],
@@ -33,7 +52,18 @@ function keyboard(id, token, link, stage) {
 }
 
 function vacancyLink(link) {
-  return typeof link === 'string' && /^https:\/\/hirify\.me\/jobs\/[0-9]+-[a-z0-9-]+$/.test(link);
+  if (typeof link !== 'string') return false;
+
+  let url;
+  try {
+    url = new URL(link);
+  } catch {
+    return false;
+  }
+  // Only accept canonical links to individual postings, with no tracking or redirect parameters.
+  if (url.protocol !== 'https:' || url.port || link !== `${url.origin}${url.pathname}`) return false;
+  if (HH_HOST.test(url.hostname)) return /^\/vacancy\/[0-9]+\/?$/.test(url.pathname);
+  return JOB_PATHS.get(url.hostname)?.test(url.pathname) ?? false;
 }
 
 function parseCard(card) {
