@@ -2155,6 +2155,7 @@ async function handleScheduled(env, cron, scheduledTime = Date.now()) {
   // Everything else below keeps its old every-5-minutes pace. One cron instead of two,
   // because the free plan allows only 5 cron triggers per worker.
   if (cron === '* * * * *' || cron === '*/5 * * * *') {
+    await crmReconcileArchive(env).catch(() => console.warn('CRM archive retry pending'));
     if (cron === '* * * * *' && new Date(scheduledTime).getUTCMinutes() % 5 !== 0) {
       await threadsPublishTick(env, send);
       return;
@@ -3773,13 +3774,17 @@ async function crmSyncCall(env, payload) {
     headers: { 'Content-Type': 'application/json', 'x-sync-secret': env.CRM_SYNC_SECRET },
     body: JSON.stringify(payload),
   });
+  if (payload.archive && res.headers.get('X-Sales-Archive-Version') !== '1') throw new Error('archive_receiver_unavailable');
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`CRM sync ${res.status}: ${data.error || ''}`);
   return data;
 }
 
-function crmChatPayload(conv) {
-  return { id: conv.chatId, username: conv.username || '', name: conv.displayName || '' };
+async function crmChatPayload(env,conv,list) {
+  const username = String(conv.username || '').toLowerCase();
+  const conversations = list || await inboxLoadConversations(env);
+  const unique = username && !conversations.some(c=>String(c.chatId)!==String(conv.chatId) && String(c.username||'').toLowerCase()===username);
+  return {id:conv.chatId,username:unique?username:'',name:conv.displayName||'',chatType:'private'};
 }
 
 function crmLastMessagePayload(entry) {
@@ -3789,11 +3794,12 @@ function crmLastMessagePayload(entry) {
 }
 
 async function crmOnInboxMessage(env, conv, entry) {
-  if (!crmEnabled(env) || !crmIsCandidate(conv)) return;
+  if (!crmEnabled(env) || !crmIsCandidate(conv) || !await crmOwnerConnection(env,conv.businessConnectionId)) return;
   const stateKey = `crmsync:state:${conv.chatId}`;
   const state = await kget(env, stateKey, {});
   if (state.dismissed) return;
-  const { client, dismissed } = await crmSyncCall(env, { chat: crmChatPayload(conv), lastMessage: crmLastMessagePayload(entry) });
+  await kset(env, `crmsync:dirty:${conv.chatId}`, {at:Date.now()}, {expirationTtl:7*86400});
+  const { client, dismissed } = await crmSyncCall(env, { chat: await crmChatPayload(env,conv), lastMessage: crmLastMessagePayload(entry) });
   if (dismissed) {
     await kset(env, stateKey, { ...state, dismissed: true, clientId: null });
     return;
@@ -3802,7 +3808,6 @@ async function crmOnInboxMessage(env, conv, entry) {
     state.clientId = client?.id || null;
     await kset(env, stateKey, state);
   }
-  await kset(env, `crmsync:dirty:${conv.chatId}`, { at: Date.now() }, { expirationTtl: 60 * 60 * 24 * 7 });
 }
 
 function crmMskDate(ms) {
@@ -3895,7 +3900,7 @@ async function crmAnalyze(env, client, transcript) {
 
 async function crmProcessChat(env, chatId) {
   const conv = (await inboxLoadConversations(env)).find(c => c.chatId === chatId);
-  if (!crmIsCandidate(conv)) return;
+  if (!crmIsCandidate(conv) || !await crmOwnerConnection(env,conv.businessConnectionId)) return;
   const stateKey = `crmsync:state:${chatId}`;
   const state = await kget(env, stateKey, {});
   if (state.dismissed) return;
@@ -3904,9 +3909,10 @@ async function crmProcessChat(env, chatId) {
   const last = messages[messages.length - 1];
   if (state.analyzedMessageId === last.id) return; // nothing new since the last pass (e.g. only an edit)
 
-  const chat = crmChatPayload(conv);
+  const chat = await crmChatPayload(env,conv);
   const lastMessage = crmLastMessagePayload(last);
-  const { client, dismissed } = await crmSyncCall(env, { chat, lastMessage });
+  const { client, dismissed, ambiguous } = await crmSyncCall(env, { chat, lastMessage });
+  if (ambiguous) return;
   if (dismissed) {
     await kset(env, stateKey, { ...state, dismissed: true, clientId: null });
     return;
@@ -3952,11 +3958,115 @@ async function crmProcessQueue(env) {
     try {
       await crmProcessChat(env, chatId);
     } catch (e) {
-      console.error(`CRM sync of chat ${chatId} failed:`, e);
+      console.error('CRM sync deferred');
+      continue;
     }
     // A message that arrived mid-run re-marked the chat — leave that for the next run.
     const after = await kget(env, key.name, null);
     if (after && after.at === mark.at) await env.KV.delete(key.name);
+  }
+}
+
+// Keep the CRM-specific owner credential distinct from the separate CMO inbox token.
+// No personal messages are returned from session checks.
+async function crmPrivateBridge(request, env, action) {
+  const credential = request.headers.get('Authorization') || '';
+  if (action === 'sync-auth') {
+    if (request.method !== 'POST' || !env.CRM_SYNC_SECRET ||
+        request.headers.get('x-sync-secret') !== env.CRM_SYNC_SECRET) return new Response(null, {status:401});
+    return new Response(null, {status:204});
+  }
+  if (!env.INBOX_ACCESS_TOKEN || credential !== 'Bearer ' + env.INBOX_ACCESS_TOKEN) {
+    return new Response(null, {status:401});
+  }
+  if (action === 'session' && request.method === 'GET') {
+    const status = await kget(env, 'crmsync:archive:v1', {});
+    return Response.json({state:status.state || 'waiting', total:status.total ?? null,
+      completedAt:status.completedAt || null, scanned:status.scanned || 0},
+      {headers:{'Cache-Control':'no-store'}});
+  }
+  if (action === 'linked' && request.method === 'POST') {
+    const body = await request.json().catch(() => null);
+    if (!Array.isArray(body?.chatIds) || body.chatIds.length > 2000) return new Response(null, {status:400});
+    const ids = new Set(body.chatIds.map(String));
+    const conversations = [];
+    for (const c of await inboxLoadConversations(env)) {
+      if (!ids.has(String(c.chatId)) || !crmIsCandidate(c) || !await crmOwnerConnection(env, c.businessConnectionId)) continue;
+      conversations.push({chatId:String(c.chatId), unread:c.lastDirection === 'out' ? 0 : Number(c.unread) || 0,
+        lastMessageAt:c.lastMessageAt, lastMessagePreview:String(c.lastMessagePreview || '').slice(0,200),lastDirection:c.lastDirection});
+    }
+    return Response.json({conversations}, {headers:{'Cache-Control':'no-store'}});
+  }
+  return new Response(null, {status:404});
+}
+
+// Verify provenance with Telegram, including archives where the connection update itself predates this release.
+const crmConnectionChecks = new Map();
+async function crmOwnerConnection(env, connectionId) {
+  if (!connectionId || !env.OWNER_CHAT_ID) return false;
+  const key = String(env.OWNER_CHAT_ID) + ':' + connectionId;
+  const cached = crmConnectionChecks.get(key);
+  if (cached?.expires > Date.now()) return cached.verified;
+  const result = await inboxTgReq(env, 'getBusinessConnection', {business_connection_id:connectionId});
+  if (!result.ok) throw new Error('telegram_connection_verification_unavailable');
+  const verified = String(result.result?.user?.id) === String(env.OWNER_CHAT_ID);
+  if (crmConnectionChecks.size >= 128) crmConnectionChecks.clear();
+  crmConnectionChecks.set(key,{verified,expires:Date.now()+3600000});
+  return verified;
+}
+
+async function crmReconcileArchive(env) {
+  if (!crmEnabled(env)) return;
+  const key = 'crmsync:archive:v1';
+  const state = await kget(env, key, {});
+  if (state.state === 'complete' && state.completedAt && Date.now() - state.completedAt < 3600000) return;
+  const chats = (await inboxLoadConversations(env)).filter(crmIsCandidate)
+    .sort((a,b) => String(a.chatId).localeCompare(String(b.chatId),'en'));
+  const batch = chats.filter(c => !state.after || String(c.chatId).localeCompare(state.after,'en') > 0).slice(0,10);
+  let scanned = state.after ? state.scanned || 0 : 0;
+  let after = state.after || '';
+  try {
+    for (const conv of batch) {
+      if (await crmOwnerConnection(env,conv.businessConnectionId)) {
+        const messages = (await inboxLoadMessages(env, conv.chatId)).filter(m => !m.deletedAt);
+        const last = messages.at(-1);
+        // Link by identity first; only unknown chats need candidate classification.
+        const chat = await crmChatPayload(env,conv,chats);
+        const lastMessage = last ? crmLastMessagePayload(last) : null;
+        const linked = await crmSyncCall(env,{chat,lastMessage,archive:true});
+        if (!linked.client && !linked.dismissed && !linked.ambiguous && messages.length) {
+          const stamp = [last.id,last.editedAt || last.at,messages.length].join(':');
+          const inspectedKey = 'crmsync:archive-scan:v1:' + conv.chatId;
+          if (await kget(env,inspectedKey) !== stamp) {
+            // Inspect the entire retained history, using bounded requests. Store only approved
+            // candidate evidence in the CRM, never a second copy of the complete inbox.
+            const afterChat=String(conv.chatId);
+            const evidence = messages.filter(m => m.text && !['location','contact'].includes(m.type));
+            const position = state.partial?.chatId === afterChat && state.partial.stamp === stamp ? state.partial.offset : 0;
+            let iterations=0;
+            for (let i=position;i<evidence.length;i+=71) {
+              if (iterations++ >= 3) {
+                await kset(env,key,{state:'running',after,scanned,total:chats.length,completedAt:state.completedAt || null,
+                  partial:{chatId:afterChat,stamp,offset:i}});
+                return;
+              }
+              const slice=evidence.slice(i,i+75).map(m => ({id:m.id,at:m.at,direction:m.direction,text:String(m.text).slice(0,1200)}));
+              const result=await crmSyncCall(env,{chat,evidence:slice,archive:true});
+              if (result.queued || result.dismissed || result.client) break;
+            }
+            await kset(env,inspectedKey,stamp);
+          }
+        }
+      }
+      scanned++;
+      after=String(conv.chatId);
+    }
+    const done = batch.length < 10 || after === String(chats.at(-1)?.chatId || '');
+    await kset(env,key,{state:done?'complete':'running',after:done?'':after,total:chats.length,scanned,
+      completedAt:done?Date.now():state.completedAt || null});
+  } catch {
+    // Committed peers stay processed. Infra failures retry from the failed peer next tick.
+    await kset(env,key,{state:'retrying',after,total:chats.length,scanned,partial:state.partial || null,completedAt:state.completedAt || null});
   }
 }
 
@@ -4513,6 +4623,9 @@ export default {
     // reads chats and sends replies through this same API with the same
     // INBOX_ACCESS_TOKEN bearer — auth is the token, never a cookie, so a
     // wildcard origin exposes nothing extra.
+    if (url.pathname.startsWith('/message/api/sales-crm/')) {
+      return crmPrivateBridge(request, env, url.pathname.split('/').pop());
+    }
     if (url.pathname.startsWith('/message/api/')) {
       if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: INBOX_CORS_HEADERS });
       let res;
