@@ -535,6 +535,7 @@ function renderHero() {
       ${archived ? `<button class="rail-btn" onclick="openArchive()" title="Архив календариков">${I.archive}</button>` : ''}
       <button class="rail-btn" onclick="toggleTheme()" title="Тема">${dark ? I.sun : I.moon}</button>
       <a class="rail-btn" href="/mylife/tasks/" title="Доска задач">${I.board}</a>
+      <a class="rail-btn" href="/mylife/applications/" title="Отклики" aria-label="Отклики">${I.archive}</a>
     </div>`;
   const ta = $('#mf');
   if (ta) {
