@@ -30,46 +30,73 @@ function element(tag, value, className) {
   return node;
 }
 
+function decision(id) {
+  const value = sent[id];
+  if (value === true || value === 'sent') return 'sent';
+  return value === 'rejected' ? 'rejected' : 'open';
+}
+
+async function material(job, format) {
+  const response = await request('/' + encodeURIComponent(job.id) + '/' + format);
+  if (!response.ok) throw new Error();
+  return response;
+}
+
+function action(label, operation) {
+  const button = element('button', label, 'btn');
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      await operation();
+    } catch {
+      byId('status').textContent = 'Не удалось выполнить действие. Попробуйте ещё раз.';
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return button;
+}
+
 function jobRow(job) {
   const item = element('li', '');
   const row = element('div', '', 'row');
   const title = element('div', '');
   title.append(element('div', job.company, 'meta'), element('h2', job.role), element('div', job.location, 'meta'));
-  const check = document.createElement('input');
-  check.type = 'checkbox';
-  check.checked = Boolean(sent[job.id]);
-  check.setAttribute('aria-label', job.company + ' — отправлено');
-  check.addEventListener('change', () => {
-    sent[job.id] = check.checked;
+  const select = element('select', '', 'decision');
+  select.setAttribute('aria-label', 'Статус отклика: ' + job.company);
+  select.append(new Option('К отклику', 'open'), new Option('Отправлено', 'sent'), new Option('Отклонено', 'rejected'));
+  select.value = select.dataset.state = decision(job.id);
+  select.addEventListener('change', () => {
+    sent[job.id] = select.value;
     localStorage.setItem(statusKey, JSON.stringify(sent));
-    if (byId('filter').value !== 'all') render();
+    render();
   });
-  const label = element('label', '');
-  label.append(check, ' Отправлено');
-  row.append(title, label);
+  row.append(title, select);
 
   const actions = element('div', '', 'actions');
   const link = element('a', 'Открыть', 'btn primary');
   link.href = job.url;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
-  const copy = element('button', 'Скопировать', 'btn');
-  copy.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(job.message);
-      byId('status').textContent = 'Текст скопирован';
-    } catch {
-      byId('status').textContent = 'Не удалось скопировать. Текст можно выделить или скачать.';
+  const copy = action('Скопировать письмо', async () => {
+    const text = material(job, 'letter').then(response => response.text());
+    if (navigator.clipboard.write && typeof ClipboardItem !== 'undefined') {
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/plain': text.then(value => new Blob([value], { type: 'text/plain' })),
+      })]);
+    } else {
+      await navigator.clipboard.writeText(await text);
     }
+    byId('status').textContent = 'Письмо скопировано';
   });
-  const save = element('button', 'Скачать письмо', 'btn');
-  save.addEventListener('click', () => download(
-    new Blob([job.message], { type: 'text/plain;charset=utf-8' }), job.id + '-cover-letter.txt',
-  ));
-  actions.append(link, copy, save);
-  const details = document.createElement('details');
-  details.append(element('summary', 'Текст отклика'), element('p', job.message, 'message'), actions);
-  item.append(row, element('p', job.note, 'meta'), details);
+  const cv = action('Скачать CV', async () => {
+    download(await (await material(job, 'cv')).blob(), 'Oleg-Ezhkov-CV-' + job.id + '.pdf');
+  });
+  const save = action('Скачать письмо', async () => {
+    download(await (await material(job, 'letter')).blob(), job.id + '-cover-letter.txt');
+  });
+  actions.append(link, copy, cv, save);
+  item.append(row, element('p', job.note, 'meta'), actions);
   return item;
 }
 
@@ -78,9 +105,12 @@ function render() {
   const filter = byId('filter').value;
   const visible = jobs.filter(job => {
     const matchesText = [job.company, job.role, job.location].join(' ').toLowerCase().includes(search);
-    return matchesText && (filter === 'all' || Boolean(sent[job.id]) === (filter === 'sent'));
+    return matchesText && (filter === 'all' || decision(job.id) === filter);
   });
-  byId('jobs').replaceChildren(...visible.map(jobRow));
+  const archived = visible.filter(job => decision(job.id) !== 'open');
+  byId('jobs').replaceChildren(...visible.filter(job => decision(job.id) === 'open').map(jobRow));
+  byId('archived-jobs').replaceChildren(...archived.map(jobRow));
+  byId('archive').hidden = archived.length === 0;
   byId('empty').hidden = visible.length > 0;
 }
 
@@ -88,7 +118,6 @@ async function load() {
   const status = byId('status');
   status.textContent = '';
   byId('queue').hidden = true;
-  byId('cv').hidden = true;
   if (!token) {
     byId('access').hidden = false;
     return;
@@ -106,7 +135,6 @@ async function load() {
     localStorage.setItem('inbox_token', token);
     byId('access').hidden = true;
     byId('queue').hidden = false;
-    byId('cv').hidden = !data.hasCv;
     render();
   } catch {
     status.textContent = 'Не удалось загрузить отклики. Обновите страницу.';
@@ -120,13 +148,4 @@ byId('access').addEventListener('submit', event => {
 });
 byId('query').addEventListener('input', render);
 byId('filter').addEventListener('change', render);
-byId('cv').addEventListener('click', async () => {
-  try {
-    const response = await request('/cv');
-    if (!response.ok) throw new Error();
-    download(await response.blob(), 'Oleg-Ezhkov-CV.pdf');
-  } catch {
-    byId('status').textContent = 'Не удалось скачать CV.';
-  }
-});
 load();

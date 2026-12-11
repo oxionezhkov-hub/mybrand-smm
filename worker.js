@@ -4690,7 +4690,7 @@ export default {
       }
     }
 
-    if (url.pathname === '/mylife/api/manual-applications' || url.pathname === '/mylife/api/manual-applications/cv') {
+    if (url.pathname === '/mylife/api/manual-applications' || /^\/mylife\/api\/manual-applications\/[a-z0-9-]+\/(cv|letter)$/.test(url.pathname)) {
       return handleManualApplications(request, env, url.pathname);
     }
 
