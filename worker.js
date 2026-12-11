@@ -7,6 +7,7 @@ import { youtubeTick, youtubeAcceptToken, youtubePublicStatus, youtubeDebug } fr
 import { tiktokTick, tiktokAcceptKeys, tiktokConnect, tiktokCallback, tiktokPublicStatus, tiktokDebug } from './tiktok/tiktok.js';
 import { handleGrokApi, handleGithubWebhook, handleGrokCallback, grokReplyQuestionId, submitGrokReply } from './grok/bridge.js';
 import { deliverHirifyCards, handleHirifyCallback } from './hirify/telegram.js';
+import { handleManualApplications } from './hirify/manual-applications.js';
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -4687,6 +4688,10 @@ export default {
         console.error('ARA progress error:', e);
         return jsonResponse({ error: e.message }, 500);
       }
+    }
+
+    if (url.pathname === '/mylife/api/manual-applications' || url.pathname === '/mylife/api/manual-applications/cv') {
+      return handleManualApplications(request, env, url.pathname);
     }
 
     if (url.pathname.startsWith('/mylife/api/')) {
