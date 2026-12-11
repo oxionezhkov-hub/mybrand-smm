@@ -1,6 +1,7 @@
 const QUEUE_KEY = 'hirify:manual-applications:v1';
 const API_PREFIX = '/mylife/api/manual-applications';
 const JOB_PREFIX = 'hirify:manual-applications:job:';
+const MANAGED_BY_AGENT_KEY = 'hirify:manual-applications:managed-by-agent';
 
 function summary({ id, company, role, location, url, note }) {
   return { id, company, role, location, url, note };
@@ -16,7 +17,10 @@ export async function handleManualApplications(request, env, pathname) {
     return new Response(null, { status: 405, headers: { ...headers, Allow: 'GET' } });
   }
   if (pathname === API_PREFIX) {
-    const queue = await env.KV.get(QUEUE_KEY, 'json');
+    const [queue, managedIds] = await Promise.all([
+      env.KV.get(QUEUE_KEY, 'json'),
+      env.KV.get(MANAGED_BY_AGENT_KEY, 'json'),
+    ]);
     const jobs = new Map((queue?.jobs ?? []).map(job => [job.id, summary(job)]));
     let cursor;
     do {
@@ -26,6 +30,7 @@ export async function handleManualApplications(request, env, pathname) {
       }
       cursor = page.list_complete ? undefined : page.cursor;
     } while (cursor);
+    for (const id of managedIds ?? []) jobs.delete(id);
     return Response.json({ jobs: [...jobs.values()] }, { headers });
   }
   const [id, format] = pathname.slice(API_PREFIX.length + 1).split('/');
