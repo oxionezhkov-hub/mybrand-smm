@@ -5,15 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#fafafa">
   <title>Отклики · MyLife</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <style>
     :root { color-scheme: light; font-family: Inter, system-ui, sans-serif; color: #111; background: #fafafa; }
     * { box-sizing: border-box; }
     body { margin: 0; }
-    main { max-width: 860px; margin: auto; padding: 36px 20px 72px; }
-    header, .actions, .toolbar, .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-    header { justify-content: space-between; }
-    h1 { font-size: clamp(2rem, 6vw, 2.75rem); letter-spacing: -.035em; margin: 20px 0; font-weight: 600; }
+    main { max-width: 900px; margin: auto; padding: 36px 20px 72px; }
+    .actions, .toolbar, .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
     h2 { font-size: 1.125rem; margin: 4px 0; font-weight: 600; }
     p { margin: 8px 0; }
     a { color: inherit; }
@@ -25,15 +24,16 @@
     .btn { display: inline-flex; align-items: center; min-height: 42px; border: 0; border-radius: 14px; padding: 0 16px; background: #eee; color: #111; font-size: .9375rem; font-weight: 600; text-decoration: none; cursor: pointer; }
     .primary { background: #111; color: #fff; }
     .btn:hover { opacity: .8; }
+    select { appearance: none; padding-right: 36px; cursor: pointer; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%23555' stroke-width='1.5'/%3E%3C/svg%3E") right 12px center / 16px no-repeat; }
     .list { margin: 0; padding: 0; list-style: none; }
     .list li { border-top: 1px solid #eaeaea; padding: 18px 0; }
     .row { justify-content: space-between; align-items: start; }
     .meta { color: #5e5e5e; font-size: .9rem; }
-    label { cursor: pointer; }
-    input[type=checkbox] { accent-color: #111; }
-    details { margin-top: 12px; }
-    summary { cursor: pointer; width: fit-content; }
-    .message { white-space: pre-wrap; overflow-wrap: anywhere; background: #fff; border: 1px solid #eaeaea; border-radius: 20px; padding: 16px; line-height: 1.55; }
+    .actions { margin-top: 12px; }
+    .decision { font-size: .875rem; border-radius: 999px; }
+    .decision[data-state="sent"] { background-color: #ecf7ef; color: #1c6435; border-color: #d3ebda; }
+    .decision[data-state="rejected"] { background-color: #f9eeed; color: #833c34; border-color: #efd9d5; }
+    #archive { margin-top: 28px; }
     :focus-visible { outline: 2px solid #111; outline-offset: 3px; }
     #status:empty { display: none; }
     [hidden] { display: none !important; }
@@ -42,11 +42,6 @@
 </head>
 <body>
   <main>
-    <header>
-      <a href="/mylife/">MyLife</a>
-      <button id="cv" class="btn primary" type="button" hidden>Скачать CV</button>
-    </header>
-    <h1>Отклики</h1>
     <section class="panel" aria-label="Ручные отклики">
       <form id="access" class="actions" hidden>
         <input id="code" type="password" aria-label="Код доступа из раздела «Сообщения»" placeholder="Код доступа" required>
@@ -55,14 +50,19 @@
       <div id="queue" hidden>
         <div class="toolbar">
           <input id="query" type="search" aria-label="Поиск вакансий" placeholder="Поиск">
-          <select id="filter" aria-label="Статус отклика">
+          <select id="filter" aria-label="Фильтр вакансий">
             <option value="all">Все</option>
             <option value="open">Не отправлено</option>
             <option value="sent">Отправлено</option>
+            <option value="rejected">Отклонено</option>
           </select>
         </div>
         <ul class="list" id="jobs"></ul>
         <p id="empty" class="meta" hidden>Вакансий нет</p>
+        <section id="archive" aria-labelledby="archive-title" hidden>
+          <h2 id="archive-title">Архив</h2>
+          <ul class="list" id="archived-jobs"></ul>
+        </section>
       </div>
       <p id="status" role="status" class="meta"></p>
     </section>
