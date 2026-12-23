@@ -1389,6 +1389,9 @@ async function reelsTranscribeVoice(env, fileId) {
 async function handleReelsApi(request, env, path) {
   if (!reelsAuthorized(request, env)) return jsonResponse({ ok: false, error: 'unauthorized' }, 401);
   if (request.method !== 'POST') return jsonResponse({ ok: false, error: 'POST only' }, 405);
+  if (env.MAILINGS_PAUSED === 'true' && path.startsWith('send-')) {
+    return jsonResponse({ ok: false, error: 'notifications paused' }, 409);
+  }
 
   if (path === 'send-video') {
     const fd = await request.formData();
@@ -1516,6 +1519,10 @@ async function send(env, text, extra = {}, chatId = env.OWNER_CHAT_ID) {
     parse_mode: 'HTML',
     ...extra,
   });
+}
+
+async function sendMailing(env, text, extra) {
+  if (env.MAILINGS_PAUSED !== 'true') return send(env, text, extra);
 }
 
 // Returns message_id from sent message
@@ -2158,14 +2165,16 @@ async function handleScheduled(env, cron, scheduledTime = Date.now()) {
   if (cron === '* * * * *' || cron === '*/5 * * * *') {
     await crmReconcileArchive(env).catch(() => console.warn('CRM archive retry pending'));
     if (cron === '* * * * *' && new Date(scheduledTime).getUTCMinutes() % 5 !== 0) {
-      await threadsPublishTick(env, send);
+      await threadsPublishTick(env, sendMailing);
       return;
     }
     // Every 5 minutes — Zoom transcript polling fallback (see checkPendingZoomTranscripts).
-    // Kept outside the MAILINGS_PAUSED gate below: pausing the daily task-summary/push
-    // mailings shouldn't also stop recordings from reaching Telegram.
-    // Independent jobs — one failing mustn't skip the other.
-    const results = await Promise.allSettled([checkPendingZoomTranscripts(env), crmProcessQueue(env), threadsTick(env, send), instagramTick(env, send), youtubeTick(env, send), tiktokTick(env, send), deliverHirifyCards(env)]);
+    const jobs = [
+      checkPendingZoomTranscripts(env), crmProcessQueue(env), threadsTick(env, sendMailing),
+      instagramTick(env, sendMailing), youtubeTick(env, sendMailing), tiktokTick(env, sendMailing),
+    ];
+    if (env.MAILINGS_PAUSED !== 'true') jobs.push(deliverHirifyCards(env));
+    const results = await Promise.allSettled(jobs);
     const failed = results.find(r => r.status === 'rejected');
     if (failed) throw failed.reason;
     return;
@@ -4461,6 +4470,7 @@ async function checkPendingZoomTranscripts(env, { force = false } = {}) {
       await env.KV.delete(key.name);
       continue;
     }
+    if (!force && ownerMailingsPaused(env, account)) continue;
     const mk = zoomMeetingKey(account, pending.meetingUuid);
     if (await env.KV.get(`zoom:txsent:${mk}`)) {
       await env.KV.delete(key.name);
@@ -4574,6 +4584,10 @@ async function handleZoomWebhook(request, env, label, ctx) {
     // sending the link or the file twice.
     await queueZoomPending(env, account, obj.uuid, { topic: obj.topic || 'Zoom-встреча' });
   } else if (body.event === 'recording.transcript_completed' && obj) {
+    if (ownerMailingsPaused(env, account)) {
+      await queueZoomPending(env, account, obj.uuid, { topic: obj.topic || 'Zoom-встреча' });
+      return new Response('OK');
+    }
     // Downloading can take several seconds, past what Zoom waits for a webhook
     // response before treating it as failed and retrying delivery. Ack Zoom
     // immediately and do the work in the background via waitUntil (bounded to
@@ -4585,6 +4599,11 @@ async function handleZoomWebhook(request, env, label, ctx) {
   }
 
   return new Response('OK');
+}
+
+function ownerMailingsPaused(env, account) {
+  return env.MAILINGS_PAUSED === 'true'
+    && String(account.chat_id || env.OWNER_CHAT_ID) === String(env.OWNER_CHAT_ID);
 }
 
 // ── Entry point ───────────────────────────────────────────────────────────────
@@ -4830,13 +4849,13 @@ export default {
     // Instagram: открытая статистика, приём токена от GitHub Actions и отладка
     if (url.pathname === '/instagram/status') return instagramPublicStatus(env, url);
     if (url.pathname === '/instagram/token' && request.method === 'POST') {
-      const r = await instagramAcceptToken(env, send, request);
+      const r = await instagramAcceptToken(env, sendMailing, request);
       return jsonResponse(r.body, r.status);
     }
     // YouTube: открытая статистика, приём ключей от GitHub Actions и отладка
     if (url.pathname === '/youtube/status') return youtubePublicStatus(env, url);
     if (url.pathname === '/youtube/token' && request.method === 'POST') {
-      const r = await youtubeAcceptToken(env, send, request);
+      const r = await youtubeAcceptToken(env, sendMailing, request);
       return jsonResponse(r.body, r.status);
     }
     if (url.pathname === '/debug/youtube') {
@@ -4847,7 +4866,7 @@ export default {
     // TikTok: ключи от GitHub Actions, вход владельца, открытая статистика и отладка
     if (url.pathname === '/tiktok/status') return tiktokPublicStatus(env, url);
     if (url.pathname === '/tiktok/connect') return tiktokConnect(env, url);
-    if (url.pathname === '/tiktok/callback' || url.pathname === '/tiktok/callback/') return tiktokCallback(env, send, url);
+    if (url.pathname === '/tiktok/callback' || url.pathname === '/tiktok/callback/') return tiktokCallback(env, sendMailing, url);
     if (url.pathname === '/tiktok/keys' && request.method === 'POST') {
       const r = await tiktokAcceptKeys(env, request);
       return jsonResponse(r.body, r.status);
@@ -4864,7 +4883,7 @@ export default {
     }
 
     if (url.pathname === '/threads/token' && request.method === 'POST') {
-      const r = await threadsAcceptToken(env, send, request);
+      const r = await threadsAcceptToken(env, sendMailing, request);
       return jsonResponse(r.body, r.status);
     }
 
@@ -4965,6 +4984,7 @@ export default {
       await handleScheduled(env, event.cron, event.scheduledTime);
     } catch (e) {
       console.error('Scheduled job failed:', e);
+      if (env.MAILINGS_PAUSED === 'true') return;
       try {
         await send(env, `⚠️ <b>Сбой в плановой задаче</b> (cron: ${event.cron})\n<code>${(e.message || String(e)).slice(0, 300)}</code>`);
       } catch {}

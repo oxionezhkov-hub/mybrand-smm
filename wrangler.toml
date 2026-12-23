@@ -96,9 +96,8 @@ binding = "AI"
 #                          transcripts that never arrived).
 
 [vars]
-# Set to "true" to disable the morning Telegram summary and all three daily
-# "как ты?" check-ins (push + Telegram).
-MAILINGS_PAUSED = "false"
+# Pauses automatic deliveries to the owner and the daily check-in pushes.
+MAILINGS_PAUSED = "true"
 
 # Instagram (instagram/instagram.js): кодовое слово, которое считаем в комментариях.
 INSTAGRAM_CODEWORD = "ИИ"
