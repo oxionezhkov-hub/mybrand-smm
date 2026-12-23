@@ -321,6 +321,7 @@ async function saveQuestion(env, q) {
 }
 
 async function deliver(env, q) {
+  if (env.MAILINGS_PAUSED === 'true') return { ok: true, mode: 'paused' };
   requireTelegram(env);
   const payload = {
     chat_id: q.chat_id || String(env.OWNER_CHAT_ID),
@@ -546,6 +547,7 @@ async function createQuestion(request, env) {
     return json({ ok: false, error: 'question exists', question: publicQuestion(result.conflict) }, 409);
   }
   const payload = { ok: result.delivered.ok, updated: result.updated, question: publicQuestion(result.question) };
+  if (result.delivered.mode === 'paused') return json({ ...payload, telegram: 'paused' }, result.updated ? 200 : 201);
   if (!result.delivered.ok) {
     return json({ ...payload, error: 'telegram', telegram: tgError(result.delivered.telegram) }, 502);
   }
@@ -1058,6 +1060,7 @@ async function githubWebhook(request, env) {
     updated: result.updated,
     question: publicQuestion(result.question),
   };
+  if (result.delivered.mode === 'paused') return json({ ...payload, telegram: 'paused' }, result.updated ? 200 : 201);
   if (!result.delivered.ok) {
     return json({ ...payload, error: 'telegram', telegram: tgError(result.delivered.telegram) }, 502);
   }
